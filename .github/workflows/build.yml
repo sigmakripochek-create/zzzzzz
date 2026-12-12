@@ -1,0 +1,68 @@
+name: Build GorillaArrival
+
+# Запускается при каждом пуше (загрузил/заменил zip в репозитории) и вручную кнопкой "Run workflow"
+on:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # нужно, чтобы выложить jar в Releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачать репозиторий
+        uses: actions/checkout@v4
+
+      - name: Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Распаковать zip
+        run: |
+          set -e
+          ZIP=$(ls -t *.zip | head -n 1)
+          echo "Беру архив: $ZIP"
+          rm -rf work && mkdir work
+          unzip -q -o "$ZIP" -d work
+          POM=$(find work -name pom.xml -not -path '*/node_modules/*' | head -n 1)
+          test -n "$POM" || { echo "pom.xml не найден в архиве"; exit 1; }
+          echo "PROJECT_DIR=$(dirname "$POM")" >> "$GITHUB_ENV"
+          echo "ROOT_DIR=$(dirname "$(dirname "$POM")")" >> "$GITHUB_ENV"
+
+      - name: Компиляция (Maven)
+        run: mvn -B -q package
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Собрать файлы для скачивания
+        run: |
+          set -e
+          mkdir -p out
+          cp "$PROJECT_DIR"/target/GorillaArrival-*.jar out/ || true
+          rm -f out/*-sources.jar out/original-*.jar
+          for f in Chyupep-Bedrock.mcpack Chyupep-ResourcePack.zip chyupep_eye_mappings.json; do
+            [ -f "$ROOT_DIR/$f" ] && cp "$ROOT_DIR/$f" out/ || true
+          done
+          ls -la out
+
+      - name: Артефакт (скачать из вкладки Actions)
+        uses: actions/upload-artifact@v4
+        with:
+          name: GorillaArrival-build
+          path: out/*
+
+      - name: Релиз (jar лежит отдельным файлом в Releases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" out/* \
+            --title "GorillaArrival build ${{ github.run_number }}" \
+            --notes "Автосборка из zip. Файлы: jar → plugins/, mcpack → Geyser-Spigot/packs/, mappings → Geyser-Spigot/custom_mappings/"
+            
